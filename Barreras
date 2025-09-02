@@ -1,0 +1,132 @@
+import numpy as np
+import matplotlib.pyplot as plt
+
+# ----------------------------
+# Simulación de trayectorias GBM
+# ----------------------------
+def simulate_gbm_paths(S0, T, r, sigma, n_steps, n_paths, seed=42):
+    if seed is not None:
+        np.random.seed(seed)
+    dt = T / n_steps
+    paths = np.empty((n_paths, n_steps + 1), dtype=float)
+    paths[:, 0] = S0
+    z = np.random.normal(size=(n_paths, n_steps))
+    drift = (r - 0.5 * sigma**2) * dt
+    vol = sigma * np.sqrt(dt)
+    for t in range(1, n_steps + 1):
+        paths[:, t] = paths[:, t-1] * np.exp(drift + vol * z[:, t-1])
+    return paths
+
+# ----------------------------
+# Verificación de doble barrera
+# ----------------------------
+def is_double_barrier_breached(paths, H_low, H_high, barrier_type="double-out"):
+    """
+    barrier_type:
+      - 'double-out': opción se anula si toca H_low o H_high.
+      - 'double-in': opción solo existe si toca H_low o H_high.
+    """
+    touched_low = (paths.min(axis=1) <= H_low)
+    touched_high = (paths.max(axis=1) >= H_high)
+    breached = touched_low | touched_high
+    return breached
+
+# ----------------------------
+# Valuación Monte Carlo: Opción con doble barrera
+# ----------------------------
+def double_barrier_option_mc(S0, K, H_low, H_high, T, r, sigma,
+                             option_type="call", barrier_type="double-out",
+                             rebate=0.0, n_paths=100000, n_steps=252, seed=42):
+    paths = simulate_gbm_paths(S0, T, r, sigma, n_steps, n_paths, seed=seed)
+    breached = is_double_barrier_breached(paths, H_low, H_high, barrier_type)
+
+    ST = paths[:, -1]
+    if option_type == "call":
+        vanilla_payoff = np.maximum(ST - K, 0.0)
+    elif option_type == "put":
+        vanilla_payoff = np.maximum(K - ST, 0.0)
+    else:
+        raise ValueError("option_type debe ser 'call' o 'put'.")
+
+    if barrier_type == "double-out":
+        rebate_discount = np.exp(-r * T)
+        payoff = np.where(breached, rebate * rebate_discount, vanilla_payoff)
+    elif barrier_type == "double-in":
+        rebate_discount = np.exp(-r * T)
+        payoff = np.where(breached, vanilla_payoff, rebate * rebate_discount)
+    else:
+        raise ValueError("barrier_type debe ser 'double-out' o 'double-in'.")
+
+    discount = np.exp(-r * T)
+    discounted_payoffs = discount * payoff
+    price = discounted_payoffs.mean()
+    se = discounted_payoffs.std(ddof=1) / np.sqrt(n_paths)
+    return price, se, paths
+
+# ----------------------------
+# Ejemplo: Double Knock-Out Call
+# ----------------------------
+S0 = 100.0    # Precio inicial
+K = 100.0     # Strike
+H_low = 90.0  # Barrera inferior
+H_high = 120.0 # Barrera superior
+T = 1.0       # Tiempo a vencimiento (años)
+r = 0.05      # Tasa libre de riesgo
+sigma = 0.2   # Volatilidad
+rebate = 0.0  # Rebate si aplica
+n_paths = 50000
+n_steps = 252
+
+precio, se, paths = double_barrier_option_mc(
+    S0, K, H_low, H_high, T, r, sigma,
+    option_type="call",
+    barrier_type="double-out",
+    rebate=rebate,
+    n_paths=n_paths,
+    n_steps=n_steps,
+    seed=123
+)
+
+print(f"Precio estimado (Double Knock-Out Call): {precio:.4f}  ± {1.96*se:.4f} (95% CI)")
+
+# ----------------------------
+# Gráfica 1: Trayectorias con doble barrera
+# ----------------------------
+n_show = 20
+t_grid = np.linspace(0, T, n_steps + 1)
+
+plt.figure(figsize=(10,5))
+for i in range(n_show):
+    plt.plot(t_grid, paths[i, :])
+plt.axhline(H_low, color="red", linestyle="--", label="Barrera Inferior")
+plt.axhline(H_high, color="blue", linestyle="--", label="Barrera Superior")
+plt.title("Trayectorias simuladas con doble barrera")
+plt.xlabel("Tiempo (años)")
+plt.ylabel("Precio del activo")
+plt.legend()
+plt.show()
+
+# ----------------------------
+# Gráfica 2: Sensibilidad del precio respecto a S0
+# ----------------------------
+S0_grid = np.linspace(80, 130, 11)
+precios = []
+for s in S0_grid:
+    p, _, _ = double_barrier_option_mc(
+        s, K, H_low, H_high, T, r, sigma,
+        option_type="call",
+        barrier_type="double-out",
+        rebate=rebate,
+        n_paths=20000,
+        n_steps=n_steps,
+        seed=321
+    )
+    precios.append(p)
+
+plt.figure(figsize=(10,5))
+plt.plot(S0_grid, precios, marker="o")
+plt.axhline(0, color="gray", linestyle="--")
+plt.title("Precio del Double Knock-Out Call vs. S0")
+plt.xlabel("S0")
+plt.ylabel("Precio de la opción")
+plt.show()
